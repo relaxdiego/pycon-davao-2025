@@ -1,0 +1,19 @@
+[tool.poetry]
+package-mode = false
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.isort]
+profile = "black"
+
+[tool.poetry.dependencies]
+python = "~3.13"
+flask = "*"
+click = "*"
+sqlalchemy = "*"
+mysql-connector-python="*"

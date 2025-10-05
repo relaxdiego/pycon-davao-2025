@@ -1,0 +1,6 @@
+orders.json
+.DS_Store
+.devbox
+.ropeproject
+.venv
+__pycache__
