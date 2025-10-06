@@ -1,86 +1,107 @@
-from sqlalchemy import Float, ForeignKey, Integer, String, create_engine
-from sqlalchemy.orm import (
-    Mapped,
-    declarative_base,
-    mapped_column,
-    relationship,
-    sessionmaker,
-)
+import mysql.connector
+from mysql.connector.abstracts import MySQLConnectionAbstract
+from mysql.connector.pooling import PooledMySQLConnection
 
 from ...domain.entities import Order, OrderItem
 from ...domain.ports import OrderRepository
-
-Base = declarative_base()
-
-
-class OrderModel(Base):
-    __tablename__ = "orders"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    customer_name: Mapped[str] = mapped_column(String(255))
-
-    items: Mapped[list["OrderItemModel"]] = relationship(back_populates="order")
-
-
-class OrderItemModel(Base):
-    __tablename__ = "order_items"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    order_id: Mapped[str] = mapped_column(String(36), ForeignKey("orders.id"))
-    product_name: Mapped[str] = mapped_column(String(255))
-    quantity: Mapped[int] = mapped_column(Integer)
-    unit_price: Mapped[float] = mapped_column(Float)
-
-    order: Mapped["OrderModel"] = relationship(back_populates="items")
 
 
 class MySQLOrderRepository(OrderRepository):
     def __init__(
         self,
-        connection_string: str = "mysql+mysqlconnector://root:@localhost:3306/pycon_davao_2025",
+        host: str = "localhost",
+        port: int = 3306,
+        user: str = "root",
+        password: str = "",
+        database: str = "pycon_davao_2025",
     ):
-        self.engine = create_engine(connection_string)
-        self.Session = sessionmaker(bind=self.engine)
+        self.config = {
+            "host": host,
+            "port": port,
+            "user": user,
+            "password": password,
+            "database": database,
+        }
+
+    def _get_connection(self) -> PooledMySQLConnection | MySQLConnectionAbstract:
+        return mysql.connector.connect(**self.config)
 
     def save_order(self, order: Order) -> None:
-        session = self.Session()
+        conn = self._get_connection()
+        cursor = conn.cursor()
+
         try:
-            order_model = OrderModel(id=order.id, customer_name=order.customer_name)
-            session.merge(order_model)
-            session.flush()  # Ensure order is saved before items
+            # Insert or update order
+            cursor.execute(
+                """
+                INSERT INTO orders (id, customer_name)
+                VALUES (%s, %s)
+                ON DUPLICATE KEY UPDATE customer_name = VALUES(customer_name)
+                """,
+                (order.id, order.customer_name),
+            )
 
+            # Delete existing items for this order (in case of update)
+            cursor.execute(
+                "DELETE FROM order_items WHERE order_id = %s",
+                (order.id,),
+            )
+
+            # Insert order items
             for item in order.items:
-                order_item_model = OrderItemModel(
-                    order_id=order.id,
-                    product_name=item.product_name,
-                    quantity=item.quantity,
-                    unit_price=item.unit_price,
+                cursor.execute(
+                    """
+                    INSERT INTO order_items (order_id, product_name, quantity, unit_price)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (order.id, item.product_name, item.quantity, item.unit_price),
                 )
-                session.merge(order_item_model)
 
-            session.commit()
+            conn.commit()
         finally:
-            session.close()
+            cursor.close()
+            conn.close()
 
     def get_orders(self) -> list[Order]:
-        session = self.Session()
-        try:
-            order_models = session.query(OrderModel).all()
+        conn = self._get_connection()
+        cursor = conn.cursor(dictionary=True)
 
-            return [
-                Order(
-                    id=model.id,
-                    customer_name=model.customer_name,
-                    items=[
-                        OrderItem(
-                            product_name=item.product_name,
-                            quantity=item.quantity,
-                            unit_price=item.unit_price,
-                        )
-                        for item in model.items
-                    ],
+        try:
+            # Get all orders
+            cursor.execute("SELECT id, customer_name FROM orders")
+            order_rows = cursor.fetchall()
+
+            orders = []
+            for order_row in order_rows:
+                # Get items for each order
+                cursor.execute(
+                    """
+                    SELECT product_name, quantity, unit_price
+                    FROM order_items
+                    WHERE order_id = %s
+                    """,
+                    (order_row["id"],),  # type: ignore
                 )
-                for model in order_models
-            ]
+                item_rows = cursor.fetchall()
+
+                items = [
+                    OrderItem(
+                        product_name=item["product_name"],  # type: ignore
+                        quantity=item["quantity"],  # type: ignore
+                        unit_price=item["unit_price"],  # type: ignore
+                    )
+                    for item in item_rows
+                ]
+
+                orders.append(
+                    Order(
+                        id=order_row["id"],  # type: ignore
+                        customer_name=order_row["customer_name"],  # type: ignore
+                        items=items,
+                    )
+                )
+
+            return orders
         finally:
-            session.close()
+            cursor.close()
+            conn.close()
